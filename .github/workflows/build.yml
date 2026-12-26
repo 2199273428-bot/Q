@@ -4,7 +4,7 @@ on:
   workflow_dispatch:        # 在 Actions 页面手动点 Run workflow
   push:
     branches: [main]
-    paths: ["grabbed/**", "mods/**", ".github/workflows/build-ipa.yml"]
+    paths-ignore: ["**.md"]
 
 jobs:
   build:
@@ -16,21 +16,31 @@ jobs:
         with:
           node-version: 20
 
-      # 1. 找到 grabbed 里的网页目录，整份 output 复制到 www
-      #    （网页里的 ../cdn.jsdelivr.net/... 依赖同级目录，所以要整份复制）
+      # 1. 在整个仓库里自动找到网页目录（含 js/modules/ohni.js 的那个），不管你把 grabbed 放在哪、叫什么
       - name: 准备网页文件
         run: |
-          SITE_INDEX=$(find grabbed -path '*/js/modules/ohni.js' | head -1 | sed 's#/js/modules/ohni.js##')
-          [ -n "$SITE_INDEX" ] || { echo "grabbed 里没找到网页目录"; exit 1; }
-          ROOT=$(dirname "$SITE_INDEX")
-          rm -rf www && mkdir www && cp -R "$ROOT"/. www/
-          SITE_NAME=$(basename "$SITE_INDEX")
+          F=$(find . \( -name node_modules -o -name .git -o -name mods -o -name www -o -name ios \) -prune -o -path '*/js/modules/ohni.js' -print | head -1)
+          if [ -z "$F" ]; then
+            echo "仓库里没找到网页文件（需要有 js/modules/ohni.js）。仓库现在的内容："
+            ls -la; find . -maxdepth 3 -not -path './.git*' | head -60
+            exit 1
+          fi
+          SITE=${F%/js/modules/ohni.js}
+          PARENT=$(dirname "$SITE")
+          echo "找到网页目录：$SITE"
+          rm -rf www && mkdir www
+          if [ "$SITE" = "." ]; then
+            SITE_NAME=site; mkdir www/site
+            tar --exclude=./.git --exclude=./node_modules --exclude=./www --exclude=./mods --exclude=./.github --exclude=./ios -cf - . | tar -xf - -C www/site
+          elif [ "$PARENT" = "." ]; then
+            SITE_NAME=$(basename "$SITE"); cp -R "$SITE" "www/$SITE_NAME"
+          else
+            # 网页里的 ../cdn.jsdelivr.net/... 依赖同级目录，所以连同级目录一起复制
+            SITE_NAME=$(basename "$SITE"); cp -R "$PARENT"/. www/
+          fi
           # Capacitor 需要 www/index.html，这里跳转到真正的首页
-          cat > www/index.html <<HTML
-          <!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-          <script>location.replace("$SITE_NAME/index.html")</script>
-          HTML
-          echo "网页目录：$SITE_NAME"
+          printf '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><script>location.replace("%s/index.html")</script>' "$SITE_NAME" > www/index.html
+          ls www
 
       # 2. 生成 iOS 工程
       - name: 生成 iOS 工程
