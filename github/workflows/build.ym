@@ -1,0 +1,69 @@
+name: Build Morri IPA
+
+on:
+  workflow_dispatch:        # 在 Actions 页面手动点 Run workflow
+  push:
+    branches: [main]
+    paths: ["grabbed/**", "mods/**", ".github/workflows/build-ipa.yml"]
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      # 1. 找到 grabbed 里的网页目录，整份 output 复制到 www
+      #    （网页里的 ../cdn.jsdelivr.net/... 依赖同级目录，所以要整份复制）
+      - name: 准备网页文件
+        run: |
+          SITE_INDEX=$(find grabbed -path '*/js/modules/ohni.js' | head -1 | sed 's#/js/modules/ohni.js##')
+          [ -n "$SITE_INDEX" ] || { echo "grabbed 里没找到网页目录"; exit 1; }
+          ROOT=$(dirname "$SITE_INDEX")
+          rm -rf www && mkdir www && cp -R "$ROOT"/. www/
+          SITE_NAME=$(basename "$SITE_INDEX")
+          # Capacitor 需要 www/index.html，这里跳转到真正的首页
+          cat > www/index.html <<HTML
+          <!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+          <script>location.replace("$SITE_NAME/index.html")</script>
+          HTML
+          echo "网页目录：$SITE_NAME"
+
+      # 2. 生成 iOS 工程
+      - name: 生成 iOS 工程
+        run: |
+          npm init -y >/dev/null
+          npm i @capacitor/core@7 @capacitor/cli@7 @capacitor/ios@7
+          npx cap init "Morri：" com.morri.app --web-dir www
+          npx cap add ios
+
+      # 3. 套上 Morri 补丁（匿名箱桌面图标 / UwU 原版主题 / 名称与图标）
+      - name: 应用 Morri 改装
+        run: |
+          pip3 install pillow --break-system-packages || pip3 install pillow || true
+          python3 mods/apply_mods.py --root . --native
+
+      - name: 同步网页到工程
+        run: npx cap sync ios
+
+      # 4. 打包（不签名，之后用 AltStore / Sideloadly / TrollStore 等自签安装）
+      - name: 编译
+        run: |
+          xcodebuild -workspace ios/App/App.xcworkspace -scheme App \
+            -configuration Release -sdk iphoneos \
+            -archivePath build/App.xcarchive archive \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+
+      - name: 打成 IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/App.xcarchive/Products/Applications/App.app Payload/
+          zip -qr Morri.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Morri-ipa
+          path: Morri.ipa
